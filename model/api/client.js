@@ -84,7 +84,9 @@ class ArcApi {
             })
         } catch (err) {
             throw new ArcApiError(
-                err?.name === 'AbortError' ? '查分服务超时' : `无法连接查分服务：${err?.message || err}`,
+                err?.name === 'AbortError'
+                    ? `查分服务超时（请求 ${Math.round(this.#timeout / 1000)}s 未响应）`
+                    : `无法连接查分服务：${err?.message || err}`,
                 { code: 'network_error', cause: err },
             )
         } finally {
@@ -167,6 +169,11 @@ class ArcApi {
         return this.#request('/api/v1/queries/song', { method: 'POST', body })
     }
 
+    /** 号池概览（当前服）：{ total, alive }，alive = 账号鉴权通过 */
+    poolSummary() {
+        return this.#request('/api/v1/pool')
+    }
+
     /** 读取当前绑定的 B50 冷却状态（秒），不触发查询 */
     getB50Cooldown(onebotUserId, botId) {
         const p = new URLSearchParams({ onebot_user_id: String(onebotUserId) })
@@ -215,7 +222,9 @@ class ArcApi {
             })
         } catch (err) {
             clearTimeout(timer)
-            if (err?.name === 'AbortError') throw new ArcApiError('查询超时，请稍后重试', { code: 'poll_timeout' })
+            if (err?.name === 'AbortError') {
+                throw new ArcApiError(`等待查询结果超时（${Math.round(maxWait / 1000)}s）`, { code: 'poll_timeout' })
+            }
             throw new ArcApiError(`无法连接查分服务：${err?.message || err}`, { code: 'network_error', cause: err })
         }
 
@@ -231,7 +240,9 @@ class ArcApi {
         try {
             return await this.#readJobStream(res)
         } catch (err) {
-            if (err?.name === 'AbortError') throw new ArcApiError('查询超时，请稍后重试', { code: 'poll_timeout' })
+            if (err?.name === 'AbortError') {
+                throw new ArcApiError(`等待查询结果超时（${Math.round(maxWait / 1000)}s）`, { code: 'poll_timeout' })
+            }
             throw err
         } finally {
             clearTimeout(timer)

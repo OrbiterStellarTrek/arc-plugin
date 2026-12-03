@@ -93,17 +93,36 @@ export function formatTime(unixSec) {
 }
 
 /** 后端错误码 → 友好中文提示 */
-export function friendlyError(err, { what = '查询' } = {}) {
+export function friendlyError(err, { what = '查询', elapsed } = {}) {
+    const used = Number.isFinite(elapsed) && elapsed > 0 ? `，已等待 ${elapsed.toFixed(1)}s` : ''
     if (!(err instanceof ArcApiError)) {
         return `${what}失败：${err?.message || err}`
     }
     switch (err.code) {
         case 'network_error':
-            return err.message
+            return `${what}失败：${err.message}`
         case 'server_not_configured':
             return err.message
         case 'poll_timeout':
-            return `${what}超时，后端可能较忙，请稍后重试`
+            return `${what}失败：${err.message}`
+        case 'pool_empty':
+            return '号池没有可用账号了，暂时无法查询陌生好友码；请先用「绑定」后的号查询，或联系主人补号'
+        case 'friend_unavailable':
+            return '号池账号的好友位都满了，暂时加不上你的好友码，请过一会儿重试或联系主人补号'
+        case 'friend_not_found':
+            return '好友码不存在或已失效，请用「绑定」重新填一次正确的 9 位好友码'
+        case 'friend_unresolved':
+            return '已加好友但没拿到你的账号信息，请稍后重试一次'
+        case 'pool_required':
+        case 'friend_mode_disabled':
+            return '好友模式未开启（主人侧配置问题），暂时无法查询'
+        case 'self_account_locked':
+            return '机器人自己的号被锁了，请改用「绑定」自己的好友码查询'
+        case 'binding_required':
+            return '还没绑定好友码，先发 #a绑定 <9位好友码>'
+        case 'query_failed':
+            return `${what}失败：${err.message}${used}`
+        case 'B50_COOLDOWN':
         case 'B50_COOLDOWN': {
             const s = Number(err.retryAfterSeconds)
             const left = Number.isFinite(s) && s > 0

@@ -1,9 +1,16 @@
 import plugin from '../../../lib/plugins/plugin.js'
+import { segment } from 'oicq'
 import api, { ArcApiError } from '../model/api/client.js'
 import config from '../model/config.js'
 import { renderB30 } from '../model/render/arcb30.js'
 import { b50ResultToRaw } from '../model/data/mapResult.js'
 import { pickTarget, friendlyError, formatTime, escapeRegExp, splitServerTag } from '../model/util.js'
+
+/** oicq 的 segment.at 只认数字 QQ，字符串会生成 at 0，这里统一转一下 */
+const atId = (id) => {
+    const n = Number(id)
+    return Number.isFinite(n) && n > 0 ? n : String(id)
+}
 
 // 指令头：包成函数，每次调用实时读取配置，改 cmdhead 免重启（配合配置监听）
 const H = () => escapeRegExp(config.cmdhead)
@@ -37,19 +44,17 @@ export class arcB50 extends plugin {
         // 带 last/上次/历史 时直接读最近一次快照，不触发新查询
         if (/(?:last|上次|历史)\s*$/i.test(msg)) return this.#sendLast(e, userId, botId, serverApi, fromName)
         let result
+        const startedAt = Date.now()
         try {
             const submit = await serverApi.submitB50(userId, botId)
             if (submit.status === 'completed' && submit.result) {
                 result = submit.result
             } else {
-                if (submit.status === 'queued' && submit.queue_position) {
-                    await e.reply(
-                        `正排队查询 B50（第${submit.queue_position}位），请稍候…`,
-                        true,
-                    )
-                } else {
-                    await e.reply('正在查询 B50，请稍候…', true)
-                }
+                const eta = Number(submit.eta_seconds)
+                const etaText = Number.isFinite(eta) && eta > 0 ? `预计 ${Math.max(1, Math.round(eta))} 秒后查询完毕。` : ''
+                const pos = Number(submit.queue_position) || 1
+                const queueText = pos > 1 ? `已加入查询队列（第 ${pos} 位）！` : '已加入查询队列！'
+                await e.reply([segment.at(atId(userId)), ` ${queueText}${etaText}`], true)
                 const job = await serverApi.waitJob(submit.job_id, {
                     maxWaitMs: config.get('poll.b50_max_wait_ms', 180000),
                 })
@@ -60,20 +65,23 @@ export class arcB50 extends plugin {
             }
         } catch (err) {
             // B50 一律本地渲染：慢查询/冷却时回退「拉服务器最近数据(JSON) → 本地出图」
+            const elapsed = (Date.now() - startedAt) / 1000
             const cooling = err instanceof ArcApiError && err.code === 'B50_COOLDOWN'
+            const slow = err instanceof ArcApiError
+                && (err.code === 'network_error' || err.code === 'poll_timeout')
             const note = cooling
                 ? `\n（B50 冷却中${cooldownHint(err)}，先渲染上一次的数据）`
-                : '\n（查询较慢，先渲染上一次的数据）'
+                : `\n（查询超时 ${elapsed.toFixed(0)}s，先渲染上一次的数据）`
             try {
                 if (await this.#renderLast(e, userId, botId, serverApi, fromName, note)) return true
             } catch { /* 无最近快照或渲染失败，走下方错误提示 */ }
-            return e.reply(friendlyError(err, { what: 'B50 查询' }), true)
+            return e.reply(friendlyError(err, { what: 'B50 查询', elapsed }), true)
         }
 
         if (!result) return e.reply('B50 查询没有返回结果\n请联系皮梦/班尼特处理喵', true)
 
         try {
-            const parts = [segment.image(await this.#render(result, e))]
+            const parts = [segment.at(atId(userId)), segment.image(await this.#render(result, e))]
             // 文字各行合并成单段，行间用换行分隔；不加开头换行，避免非官方 Bot 下
             // 图片与文字之间出现一行空白（官方 Bot 的被动回复 @ 会占住该位置，非官方没有）
             const lines = []
@@ -81,7 +89,7 @@ export class arcB50 extends plugin {
             if (extra) lines.push(extra)
             if (fromName) lines.push(`数据来自：${fromName}`)
             if (lines.length) parts.push(lines.join('\n'))
-            await e.reply(parts)
+            await e.reply(parts, true)
         } catch (err) {
             await e.reply(`B50 渲染失败：${err?.message || err}`, true)
         }
@@ -128,7 +136,7 @@ export class arcB50 extends plugin {
     async #renderLast(e, userId, botId, serverApi, fromName, extraNote = '') {
         const snap = await serverApi.getLastB50(userId, botId)
         const buf = await this.#render(snap.result, e)
-        const parts = [segment.image(buf)]
+        const parts = [segment.at(atId(userId)), segment.image(buf)]
         // 文字各行合并成单段，不加开头换行（见 b50() 同款注释）
         const lines = []
         const extra = resultMsg(snap.result)
@@ -140,7 +148,7 @@ export class arcB50 extends plugin {
         // extraNote 自带开头换行（如「\n（B50 冷却中…）」），直接接在文字末尾
         const text = lines.join('\n') + (extraNote || '')
         if (text) parts.push(text)
-        await e.reply(parts)
+        await e.reply(parts, true)
         return true
     }
 
