@@ -8,3 +8,4 @@ config/config.yaml
 node_modules/
 *.log
 node_modules/
+data/

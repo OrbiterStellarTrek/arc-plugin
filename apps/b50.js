@@ -2,6 +2,8 @@ import plugin from '../../../lib/plugins/plugin.js'
 import { segment } from 'oicq'
 import api, { ArcApiError } from '../model/api/client.js'
 import config from '../model/config.js'
+import { serverName } from '../model/api/servers.js'
+import { resolveUserServer } from '../model/userServer.js'
 import { renderB30 } from '../model/render/arcb30.js'
 import { b50ResultToRaw } from '../model/data/mapResult.js'
 import { pickTarget, friendlyError, formatTime, escapeRegExp, splitServerTag } from '../model/util.js'
@@ -17,6 +19,7 @@ const H = () => escapeRegExp(config.cmdhead)
 // 剥掉末尾服标签后的合法命令形态，不匹配则回用法提示
 const B50 = () => new RegExp(`^[#/]${H()}\\s*(?:b50|B50|查分|bests)\\s*(?:last|上次|历史)?\\s*$`)
 const B50CD = () => new RegExp(`^[#/]${H()}\\s*(?:b50cd|冷却|cd)\\s*$`)
+const unboundHint = () => `还没绑定好友码，先发 #${config.cmdhead}绑定 <9位好友码>（会自动识别国服 / 国际服）`
 
 export class arcB50 extends plugin {
     constructor() {
@@ -26,7 +29,7 @@ export class arcB50 extends plugin {
             event: 'message',
             priority: 1000,
             rule: [
-                // 末尾允许多一个 token 作为可选服标签（如 #ab50国际服 / #ab50cd 国服）
+                // 兼容旧命令的尾随参数，处理函数会剥掉旧服标签再校验
                 { reg: `^[#/]${H()}\\s*(?:b50cd|冷却|cd)\\s*(?:\\S+)?\\s*$`, fnc: 'cooldown' },
                 { reg: `^[#/]${H()}\\s*(?:b50|B50|查分|bests)\\s*(?:last|上次|历史)?\\s*(?:\\S+)?\\s*$`, fnc: 'b50' },
             ],
@@ -35,12 +38,17 @@ export class arcB50 extends plugin {
 
     async b50(e) {
         const { userId, botId } = pickTarget(e)
-        // 末尾可带服标签（国服 / 国际服），不带则查默认服
-        const { serverId, serverName: fromName, msg } = splitServerTag(e.msg, { glued: true })
+        const { msg } = splitServerTag(e.msg, { glued: true })
         if (!B50().test(msg)) {
-            return e.reply(`用法：#${config.cmdhead}b50 [上次] [国服|国际服]`, true)
+            return e.reply(`用法：#${config.cmdhead}b50 [上次]`, true)
         }
-        const serverApi = api.use(serverId)
+        const resolved = await resolveUserServer(userId, botId)
+        if (!resolved) {
+            await e.reply(unboundHint(), true)
+            return true
+        }
+        const serverApi = api.use(resolved.serverId)
+        const fromName = serverName(resolved.serverId)
         // 带 last/上次/历史 时直接读最近一次快照，不触发新查询
         if (/(?:last|上次|历史)\s*$/i.test(msg)) return this.#sendLast(e, userId, botId, serverApi, fromName)
         let result
@@ -87,8 +95,8 @@ export class arcB50 extends plugin {
             const lines = []
             const extra = resultMsg(result)
             if (extra) lines.push(extra)
-            if (fromName) lines.push(`数据来自：${fromName}`)
-            if (lines.length) parts.push(lines.join('\n'))
+            lines.push(`数据来自：${fromName}`)
+            parts.push(lines.join('\n'))
             await e.reply(parts, true)
         } catch (err) {
             await e.reply(`B50 渲染失败：${err?.message || err}`, true)
@@ -96,17 +104,24 @@ export class arcB50 extends plugin {
         return true
     }
 
-    /** #ab50cd [国服|国际服]：查看当前绑定的 B50 冷却剩余时间（只读，不触发查询） */
+    /** #ab50cd：查看默认数据源的 B50 冷却剩余时间（只读，不触发查询） */
     async cooldown(e) {
         const { userId, botId } = pickTarget(e)
-        const { serverId, serverName: fromName, msg } = splitServerTag(e.msg, { glued: true })
+        const { msg } = splitServerTag(e.msg, { glued: true })
         if (!B50CD().test(msg)) {
-            return e.reply(`用法：#${config.cmdhead}b50cd [国服|国际服]`, true)
+            return e.reply(`用法：#${config.cmdhead}b50cd`, true)
         }
+        const resolved = await resolveUserServer(userId, botId)
+        if (!resolved) {
+            await e.reply(unboundHint(), true)
+            return true
+        }
+        const serverApi = api.use(resolved.serverId)
+        const fromName = serverName(resolved.serverId)
         try {
-            const cd = await api.use(serverId).getB50Cooldown(userId, botId)
+            const cd = await serverApi.getB50Cooldown(userId, botId)
             const s = Number(cd.retry_after_seconds) || 0
-            const from = fromName ? `（${fromName}）` : ''
+            const from = `（${fromName}）`
             if (cd.can_query || s <= 0) {
                 return e.reply(`B50${from} 现在可以查询，发送 #${config.cmdhead}b50 即可`, true)
             }
@@ -143,11 +158,9 @@ export class arcB50 extends plugin {
         if (extra) lines.push(extra)
         let born = `生成于 ${formatTime(snap.generated_at)}`
         if (snap.cache_stale) born += '（算法版本已更新，建议重新 #ab50）'
-        lines.push(born)
-        if (fromName) lines.push(`数据来自：${fromName}`)
+        lines.push(born, `数据来自：${fromName}`)
         // extraNote 自带开头换行（如「\n（B50 冷却中…）」），直接接在文字末尾
-        const text = lines.join('\n') + (extraNote || '')
-        if (text) parts.push(text)
+        parts.push(lines.join('\n') + extraNote)
         await e.reply(parts, true)
         return true
     }
